@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tempfile
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +40,9 @@ def run(provider_cfg: dict[str, Any], params: dict[str, Any], context: dict[str,
         raise ApiError("Provider base_url is empty")
 
     headers = build_auth_headers(resolved, env)
+    idempotency_header = resolved.get("idempotency_header")
+    if idempotency_header:
+        headers.setdefault(str(idempotency_header), str(uuid.uuid4()))
     endpoints = resolved.get("endpoints") or {}
     defaults = resolved.get("defaults") or {}
     timeout = int(context.get("timeout_sec", 120))

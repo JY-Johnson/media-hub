@@ -739,6 +739,75 @@ class TestMediaHubCore(unittest.TestCase):
             self.assertTrue((proj / "batch_out" / "cover.png").is_file())
             self.assertEqual(report["results"][2]["status"], "error")
 
+    def test_idempotency_header_and_delayed_output_url_grace_polling(self) -> None:
+        # 1) openai_images attaches idempotency_header (e.g. X-Request-Id)
+        img_cfg = {
+            "type": "image",
+            "protocol": "openai_images",
+            "base_url": "https://api.example.com",
+            "model": "gpt-image-2-5-flare",
+            "idempotency_header": "X-Request-Id",
+            "auth": {"key_env": "K"},
+        }
+        ctx = {
+            "provider_id": "idem_img",
+            "env": {"K": "sk-test"},
+            "output_dir": "./out",
+            "history_file": "./h.jsonl",
+            "timeout_sec": 30,
+        }
+        dry = openai_images.run(img_cfg, {"prompt": "apple", "dry_run": True}, ctx)
+        self.assertIn("X-Request-Id", dry["request"]["headers"])
+        self.assertTrue(len(dry["request"]["headers"]["X-Request-Id"]) >= 32)
+
+        # 2) async_rest waits gracefully when completed arrives before video_url is written
+        poll_calls = {"count": 0}
+        video_bytes = b"delayed-mp4"
+
+        def fake_delayed(req, timeout=120):
+            if req.full_url.endswith("/gen"):
+                return _FakeHTTPResponse(b'{"data": {"id": "t-grace"}}')
+            if req.full_url.endswith("/tasks/t-grace"):
+                poll_calls["count"] += 1
+                if poll_calls["count"] < 3:
+                    return _FakeHTTPResponse(b'{"data": {"status": "completed", "video_url": ""}}')
+                return _FakeHTTPResponse(
+                    b'{"data": {"status": "completed", "video_url": "https://cdn.example.com/v.mp4"}}'
+                )
+            return _FakeHTTPResponse(video_bytes, headers={"Content-Type": "video/mp4"})
+
+        vid_cfg = {
+            "type": "video",
+            "protocol": "async_rest",
+            "base_url": "https://api.example.com",
+            "model": "seedance2.0mini",
+            "auth": {"key_env": "K"},
+            "submit": {"path": "/gen", "body_template": {"prompt": "{{prompt}}"}, "task_id_path": "data.id"},
+            "poll": {
+                "path": "/tasks/{{task_id}}",
+                "interval_sec": 0.01,
+                "timeout_sec": 5,
+                "output_grace_polls": 4,
+                "status_path": "data.status",
+                "done_values": ["completed"],
+                "fail_values": ["failed"],
+                "output_urls_path": "data.video_url",
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            vctx = {
+                "provider_id": "grace_vid",
+                "env": {"K": "sk-test"},
+                "output_dir": str(Path(tmp) / "out"),
+                "history_file": str(Path(tmp) / "h.jsonl"),
+                "timeout_sec": 30,
+            }
+            with patch("urllib.request.urlopen", side_effect=fake_delayed), patch("time.sleep"):
+                res = async_rest.run(vid_cfg, {"prompt": "river"}, vctx)
+                self.assertEqual(res["status"], "completed")
+                self.assertEqual(poll_calls["count"], 3)
+                self.assertEqual(Path(res["outputs"][0]).read_bytes(), video_bytes)
+
     def test_custom_adapter_async_hooks(self) -> None:
         fake_mod = types.ModuleType("adapters.custom.demo_plugin")
         fake_mod.run = lambda cfg, params, ctx: {"status": "submitted", "task_id": "c-1", "outputs": []}  # type: ignore[attr-defined]

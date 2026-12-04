@@ -145,6 +145,7 @@ def wait_for_task(
     interval = float(poll_cfg.get("interval_sec", 5))
     max_wait = float(_pick(params.get("wait_timeout"), poll_cfg.get("timeout_sec", 600)))
     max_consecutive_errors = int(poll_cfg.get("max_consecutive_errors", 3))
+    output_grace_polls = int(poll_cfg.get("output_grace_polls", 6))
     timeout = int(context.get("timeout_sec", 120))
     download_timeout = int(
         poll_cfg.get("download_timeout_sec")
@@ -156,6 +157,7 @@ def wait_for_task(
     model_override = params.get("model")
 
     consecutive_errors = 0
+    empty_done_polls = 0
     last_remote_status = "unknown"
 
     while True:
@@ -190,6 +192,15 @@ def wait_for_task(
             continue
 
         if result["state"] == "completed":
+            output_urls = result.get("output_urls") or []
+            output_b64 = result.get("output_b64") or []
+            if not output_urls and not output_b64:
+                empty_done_polls += 1
+                if empty_done_polls <= output_grace_polls and time.monotonic() < deadline:
+                    time.sleep(min(interval, max(0.1, deadline - time.monotonic())))
+                    continue
+                raise ApiError(f"Task {task_id} completed but no output URL or base64 found: {result['raw']}")
+
             out_target = ensure_output_dir(context["output_dir"], params.get("out"))
             dl_headers = None
             if poll_cfg.get("download_auth") or resolved.get("download_auth"):
@@ -199,7 +210,7 @@ def wait_for_task(
 
             saved: list[str] = []
             idx = 1
-            for u in result.get("output_urls") or []:
+            for u in output_urls:
                 saved.append(
                     str(
                         download_file(
@@ -214,7 +225,7 @@ def wait_for_task(
                     )
                 )
                 idx += 1
-            for b64_item in result.get("output_b64") or []:
+            for b64_item in output_b64:
                 saved.append(
                     str(
                         save_base64_data(

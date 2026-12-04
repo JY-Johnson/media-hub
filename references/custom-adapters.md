@@ -27,6 +27,7 @@ See [provider-templates.yaml](provider-templates.yaml) for copy-pasteable real-w
 - `best_for`: short human/agent routing hint.
 - `image_input_mode`: `multipart` | `base64_data_url` | `url`.
 - `aspect_ratio_sizes`: optional dict mapping aspect ratios (e.g. `"16:9": "1792x1024"`, `"3:4": "896x1152"`) to provider-specific pixel dimensions when `--aspect-ratio` / `--ar` is passed without `--size`.
+- `idempotency_header`: optional header name (e.g. `X-Request-Id`) automatically populated with a per-request UUID on `openai_images` calls to prevent duplicate billing across `429` retries.
 - `extra_headers`: static or `${ENV_VAR}` headers applied to every request.
 - `extra_body`: optional dict merged into the request body (supports `{{prompt}}`, `{{model}}`, `{{size}}`, `{{aspect_ratio}}`, `{{n}}`, `{{quality}}`, with `omit_empty: true`).
 - `download_auth`: `true` to reuse provider auth headers when downloading returned media URLs.
@@ -92,6 +93,7 @@ For arbitrary asynchronous video or image APIs:
   - `interval_sec`: polling interval in seconds (default `5`)
   - `timeout_sec`: max wait time before returning `status: "running"` with exit code `2`
   - `max_consecutive_errors`: transient 5xx/network errors tolerated during polling before aborting (default `3`)
+  - `output_grace_polls`: extra polls allowed when remote status flips to `completed` slightly before `output_urls_path` is populated (default `6`)
   - `status_path`, `done_values`, `fail_values`, `error_path`
   - `result_url_path` or `result_path` (optional): for two-step queue APIs (such as Fal.ai) where the status endpoint only reports completion and points to a separate result URL (`response_url`) to fetch final outputs.
   - `output_urls_path` and/or `output_b64_path`: supports dot notation, list index (`items.0.url`), or `*` wildcard (`data.images.*.url`).
