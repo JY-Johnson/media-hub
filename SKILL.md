@@ -31,7 +31,9 @@ Let `<CLI>` be the path to `scripts/media_cli.py` alongside this `SKILL.md`.
 | Diagnose missing keys / config layers | `python "<CLI>" doctor --json` |
 | Inspect one provider's defaults & endpoints | `python "<CLI>" show --provider <id> --json` |
 | Preview request without spending credits | `python "<CLI>" generate --provider <id> --prompt "..." --dry-run --json` |
-| Generate image (auto or explicit provider) | `python "<CLI>" generate [--provider <id>] --prompt "..." [--size 1024x1024] [--aspect-ratio 16:9] --json` |
+| Generate image (auto or explicit provider) | `python "<CLI>" generate [--provider <id>] --prompt "..." [--size 1024x1024] [--ar 16:9] --json` |
+| Generate from long prompt file(s) | `python "<CLI>" generate [--provider <id>] --prompt-file ./style.md --prompt-file ./scene.md --out ./out.png --json` |
+| Concurrent batch from JSON/YAML manifest | `python "<CLI>" batch --manifest ./jobs.yaml [--concurrency 3] [--dry-run] --json` |
 | Edit / combine with reference image(s) | `python "<CLI>" generate --provider <id> --prompt "..." --image ./a.png [--image ./b.png] [--mask ./mask.png] --json` |
 | Generate video (text or first/last frame) | `python "<CLI>" generate --provider <id> --prompt "..." [--first-frame ./f1.png] [--last-frame ./f2.png] [--duration 5] [--aspect-ratio 16:9] --json` |
 | Pass vendor-specific extra parameters | `python "<CLI>" generate --provider <id> --prompt "..." -P seed=42 -P input.cfg=7.5 --json` |
@@ -52,9 +54,11 @@ Let `<CLI>` be the path to `scripts/media_cli.py` alongside this `SKILL.md`.
    - For video jobs, multi-output batches, or newly added providers, run `--dry-run --json` first to verify the resolved URL/payload, and confirm provider, duration, and resolution with the user if ambiguous.
 
 3. **Execute generation or editing:**
+   - For long/multi-line prompts or multi-image projects (covers, articles, slides, comics), write prompts to `.md` files first and pass repeatable `--prompt-file` (or use `batch --manifest ./jobs.yaml --concurrency 3`).
+   - Passing `--aspect-ratio` / `--ar` (e.g. `16:9`, `3:4`) without `--size` automatically maps to a valid pixel `size` on `openai_images` providers (customizable via `aspect_ratio_sizes`).
    - Use repeatable `--image` for multi-reference edits and `--mask` for inpainting.
    - Use `--out` for an explicit directory, file path, or template such as `./out/{index}{ext}`.
-   - Use `-P key=value` (repeatable; supports JSON literals and `@./local_file.png`) for provider-specific options not covered by standard flags.
+   - Use `-P key=value` (repeatable; supports dot keys, JSON literals, and `@./local_file.png`) for provider-specific options not covered by standard flags.
 
 4. **Async safety & exit codes (prevent duplicate paid billing):**
    - `media_cli.py` uses semantic exit codes:

@@ -26,10 +26,32 @@ See [provider-templates.yaml](provider-templates.yaml) for copy-pasteable real-w
 - `capabilities`: list such as `["t2i", "i2i"]` or `["t2v", "i2v"]`.
 - `best_for`: short human/agent routing hint.
 - `image_input_mode`: `multipart` | `base64_data_url` | `url`.
+- `aspect_ratio_sizes`: optional dict mapping aspect ratios (e.g. `"16:9": "1792x1024"`, `"3:4": "896x1152"`) to provider-specific pixel dimensions when `--aspect-ratio` / `--ar` is passed without `--size`.
 - `extra_headers`: static or `${ENV_VAR}` headers applied to every request.
 - `extra_body`: optional dict merged into the request body (supports `{{prompt}}`, `{{model}}`, `{{size}}`, `{{aspect_ratio}}`, `{{n}}`, `{{quality}}`, with `omit_empty: true`).
 - `download_auth`: `true` to reuse provider auth headers when downloading returned media URLs.
 - `download_timeout_sec`: override download timeout (defaults to `>=180s` for image, `>=300s` for video).
+
+## Batch Manifest Schema (`media_cli.py batch`)
+
+`--manifest` accepts a `.json` or `.yaml` file containing either a list of job objects or `{ defaults, jobs }`:
+```yaml
+defaults:
+  provider: openai_compat_image
+  prompt_file: "./prompts/style.md"   # prepended to every job
+  aspect_ratio: "16:9"
+  concurrency: 3
+  delay: 0.2
+  out_dir: "./outputs/article"
+jobs:
+  - id: cover
+    prompt_file: "./prompts/01-cover.md"
+    out: "./outputs/article/01-cover.png"
+  - id: diagram
+    prompt: "Minimalist system architecture diagram"
+    aspect_ratio: "4:3"
+```
+Each job executes in a bounded thread pool; individual errors are captured per job without aborting sibling jobs.
 
 ## Protocols
 

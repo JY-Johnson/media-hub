@@ -20,6 +20,7 @@ from utils import (
     render_template,
     resolve_env_placeholders,
     resolve_media_inputs,
+    resolve_size_from_aspect_ratio,
     save_base64_data,
     summarize_payload_for_dry_run,
 )
@@ -43,8 +44,8 @@ def run(provider_cfg: dict[str, Any], params: dict[str, Any], context: dict[str,
     timeout = int(context.get("timeout_sec", 120))
     download_timeout = int(resolved.get("download_timeout_sec", max(timeout, 180)))
     model = _pick(params.get("model"), resolved.get("model"))
-    size = _pick(params.get("size"), defaults.get("size"))
     aspect_ratio = _pick(params.get("aspect_ratio"), defaults.get("aspect_ratio"))
+    size = resolve_size_from_aspect_ratio(params.get("size"), params.get("aspect_ratio"), resolved)
     n_val = _pick(params.get("n"), defaults.get("n"))
     quality = _pick(params.get("quality"), defaults.get("quality"))
     response_format = defaults.get("response_format")

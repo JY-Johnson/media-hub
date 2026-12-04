@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import sys
 import time
@@ -18,8 +19,12 @@ from adapters import get_adapter
 from utils import (
     ApiError,
     check_provider_readiness,
+    deep_merge_dicts,
     load_env_layers,
+    load_manifest_file,
+    load_prompt_text,
     load_providers_config,
+    normalize_media_list,
     parse_extra_params,
     read_history,
 )
@@ -257,23 +262,74 @@ def cmd_show(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def cmd_generate(args: argparse.Namespace) -> int:
-    cfg, env = _load_runtime(Path.cwd())
-    provider_id, pcfg, auto_selected = _resolve_provider(cfg, env, args)
+def _execute_generation_spec(
+    cfg: dict[str, Any],
+    env: dict[str, str],
+    spec: dict[str, Any],
+) -> dict[str, Any]:
+    ns = argparse.Namespace(
+        provider=spec.get("provider") or "auto",
+        type=spec.get("type"),
+        image=spec.get("image"),
+        first_frame=spec.get("first_frame"),
+        last_frame=spec.get("last_frame"),
+        duration=spec.get("duration"),
+        resolution=spec.get("resolution"),
+    )
+    provider_id, pcfg, auto_selected = _resolve_provider(cfg, env, ns)
     ready, missing = check_provider_readiness(pcfg, env)
 
+    dry_run = bool(spec.get("dry_run"))
     effective_env = dict(env)
     if not ready:
-        if args.dry_run:
+        if dry_run:
             for var_name in missing:
                 effective_env.setdefault(var_name, f"<MISSING:{var_name}>")
         else:
             raise ApiError(f"Provider '{provider_id}' is not ready. Missing env vars: {', '.join(missing)}")
 
+    prompt_text = load_prompt_text(spec.get("prompt"), spec.get("prompt_files"))
     adapter = get_adapter(pcfg.get("protocol", ""))
-    extra_params = parse_extra_params(args.param)
     params = {
+        "prompt": prompt_text,
+        "model": spec.get("model"),
+        "image": spec.get("image"),
+        "mask": spec.get("mask"),
+        "first_frame": spec.get("first_frame"),
+        "last_frame": spec.get("last_frame"),
+        "size": spec.get("size"),
+        "aspect_ratio": spec.get("aspect_ratio"),
+        "duration": spec.get("duration"),
+        "resolution": spec.get("resolution"),
+        "quality": spec.get("quality"),
+        "n": spec.get("n"),
+        "out": spec.get("out"),
+        "no_wait": bool(spec.get("no_wait")),
+        "wait_timeout": spec.get("wait_timeout"),
+        "dry_run": dry_run,
+        "extra_params": spec.get("extra_params") or {},
+    }
+    started = time.monotonic()
+    res = adapter.run(pcfg, params, _build_context(provider_id, cfg, effective_env))
+    res.pop("raw", None)
+    res["provider"] = provider_id
+    if auto_selected:
+        res["auto_selected"] = True
+    if dry_run and not ready:
+        res["ready"] = False
+        res["missing_env"] = missing
+    res["elapsed_sec"] = round(time.monotonic() - started, 2)
+    return res
+
+
+def cmd_generate(args: argparse.Namespace) -> int:
+    cfg, env = _load_runtime(Path.cwd())
+    extra_params = parse_extra_params(args.param)
+    spec = {
+        "provider": args.provider,
+        "type": args.type,
         "prompt": args.prompt,
+        "prompt_files": args.prompt_file,
         "model": args.model,
         "image": args.image,
         "mask": args.mask,
@@ -291,18 +347,133 @@ def cmd_generate(args: argparse.Namespace) -> int:
         "dry_run": args.dry_run,
         "extra_params": extra_params,
     }
-    started = time.monotonic()
-    res = adapter.run(pcfg, params, _build_context(provider_id, cfg, effective_env))
-    res.pop("raw", None)
-    res["provider"] = provider_id
-    if auto_selected:
-        res["auto_selected"] = True
-    if args.dry_run and not ready:
-        res["ready"] = False
-        res["missing_env"] = missing
-    res["elapsed_sec"] = round(time.monotonic() - started, 2)
+    res = _execute_generation_spec(cfg, env, spec)
     _emit(res, args.json)
     return EXIT_RUNNING if res.get("status") == "running" else EXIT_OK
+
+
+def _resolve_manifest_file_ref(ref: str, manifest_dir: Path) -> str:
+    p = Path(ref).expanduser()
+    if p.is_file():
+        return str(p)
+    alt = manifest_dir / ref
+    if alt.is_file():
+        return str(alt)
+    return ref
+
+
+def cmd_batch(args: argparse.Namespace) -> int:
+    cwd = Path.cwd()
+    cfg, env = _load_runtime(cwd)
+    manifest_path = Path(args.manifest).expanduser()
+    manifest_defaults, jobs = load_manifest_file(manifest_path)
+    manifest_dir = manifest_path.resolve().parent
+
+    concurrency = max(1, int(args.concurrency or manifest_defaults.get("concurrency") or 3))
+    delay = 0.0 if args.dry_run else max(0.0, float(args.delay if args.delay is not None else manifest_defaults.get("delay", 0.2)))
+    cli_provider = args.provider if (args.provider and args.provider != "auto") else None
+    default_out_dir = args.out_dir or manifest_defaults.get("out_dir")
+
+    prepared: list[tuple[int, str, dict[str, Any]]] = []
+    for idx, raw_job in enumerate(jobs):
+        job_id = str(raw_job.get("id") or f"job-{idx + 1:02d}")
+        merged = deep_merge_dicts(manifest_defaults, raw_job)
+
+        # Resolve prompt_file / prompt_files (default + job files concatenated in order)
+        default_pfiles = normalize_media_list(manifest_defaults.get("prompt_files") or manifest_defaults.get("prompt_file"))
+        job_pfiles = normalize_media_list(raw_job.get("prompt_files") or raw_job.get("prompt_file"))
+        combined_pfiles = [
+            _resolve_manifest_file_ref(f, manifest_dir)
+            for f in (default_pfiles + [f for f in job_pfiles if f not in default_pfiles])
+        ]
+
+        out_val = raw_job.get("out")
+        if not out_val and default_out_dir:
+            out_val = str(Path(default_out_dir).expanduser())
+
+        extra_params = dict(manifest_defaults.get("params") or {})
+        if isinstance(raw_job.get("params"), dict):
+            extra_params = deep_merge_dicts(extra_params, raw_job["params"])
+
+        provider_val = raw_job.get("provider") or cli_provider or manifest_defaults.get("provider") or "auto"
+        spec = {
+            "provider": provider_val,
+            "type": merged.get("type"),
+            "prompt": merged.get("prompt"),
+            "prompt_files": combined_pfiles or None,
+            "model": merged.get("model"),
+            "image": normalize_media_list(merged.get("image")) or None,
+            "mask": merged.get("mask"),
+            "first_frame": merged.get("first_frame"),
+            "last_frame": merged.get("last_frame"),
+            "size": merged.get("size"),
+            "aspect_ratio": merged.get("aspect_ratio") or merged.get("ar"),
+            "duration": merged.get("duration"),
+            "resolution": merged.get("resolution"),
+            "quality": merged.get("quality"),
+            "n": merged.get("n"),
+            "out": out_val,
+            "no_wait": bool(args.no_wait or merged.get("no_wait")),
+            "wait_timeout": args.wait_timeout if args.wait_timeout is not None else merged.get("wait_timeout"),
+            "dry_run": bool(args.dry_run or merged.get("dry_run")),
+            "extra_params": extra_params,
+        }
+        prepared.append((idx, job_id, spec))
+
+    started = time.monotonic()
+    results: list[dict[str, Any] | None] = [None] * len(prepared)
+
+    def _run_one(item: tuple[int, str, dict[str, Any]]) -> tuple[int, dict[str, Any]]:
+        index, jid, spec = item
+        if delay > 0 and index > 0:
+            time.sleep(min(delay * min(index, concurrency), 5.0))
+        try:
+            res = _execute_generation_spec(cfg, env, spec)
+            res["id"] = jid
+            return index, res
+        except ApiError as exc:
+            return index, {"id": jid, "status": "error", "message": str(exc), "status_code": exc.status_code}
+        except Exception as exc:  # pragma: no cover - defensive isolation in worker threads
+            return index, {"id": jid, "status": "error", "message": str(exc), "status_code": None}
+
+    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+        futures = [pool.submit(_run_one, item) for item in prepared]
+        for fut in as_completed(futures):
+            idx, job_res = fut.result()
+            results[idx] = job_res
+
+    final_results = [r for r in results if r is not None]
+    succeeded = sum(1 for r in final_results if r.get("status") in ("completed", "submitted", "dry_run"))
+    running = sum(1 for r in final_results if r.get("status") == "running")
+    failed = sum(1 for r in final_results if r.get("status") == "error")
+
+    if args.dry_run and failed == 0:
+        overall = "dry_run"
+    elif failed == 0 and running == 0:
+        overall = "completed"
+    elif failed == 0 and running > 0:
+        overall = "running"
+    elif succeeded > 0 or running > 0:
+        overall = "partial"
+    else:
+        overall = "failed"
+
+    payload = {
+        "status": overall,
+        "total": len(final_results),
+        "succeeded": succeeded,
+        "running": running,
+        "failed": failed,
+        "concurrency": concurrency,
+        "elapsed_sec": round(time.monotonic() - started, 2),
+        "results": final_results,
+    }
+    _emit(payload, args.json)
+    if failed > 0:
+        return EXIT_ERROR
+    if running > 0:
+        return EXIT_RUNNING
+    return EXIT_OK
 
 
 def _resolve_provider_for_task(cfg: dict[str, Any], provider_arg: str | None, task_id: str) -> str:
@@ -448,25 +619,42 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen = sub.add_parser("generate", help="Generate or edit an image or video")
     p_gen.add_argument("--provider", default="auto", help="Provider ID from providers.yaml (or 'auto')")
     p_gen.add_argument("--type", choices=["image", "video"], help="Task type hint when --provider is omitted/auto")
-    p_gen.add_argument("--prompt", required=True, help="Generation prompt")
+    p_gen.add_argument("--prompt", help="Generation prompt (optional if --prompt-file is given)")
+    p_gen.add_argument(
+        "--prompt-file",
+        action="append",
+        help="Read prompt text from a .md/.txt file (repeatable; joined before --prompt)",
+    )
     p_gen.add_argument("--model", help="Override default model")
     p_gen.add_argument("--image", action="append", help="Reference/edit image path or URL (repeatable)")
     p_gen.add_argument("--mask", help="Optional mask image path or URL for inpainting")
     p_gen.add_argument("--first-frame", help="First frame image path or URL (video)")
     p_gen.add_argument("--last-frame", help="Last frame image path or URL (video)")
     p_gen.add_argument("--size", help="Image size, e.g. 1024x1024")
-    p_gen.add_argument("--aspect-ratio", help="Aspect ratio, e.g. 16:9")
+    p_gen.add_argument("--aspect-ratio", "--ar", dest="aspect_ratio", help="Aspect ratio, e.g. 16:9 (auto-maps to size when supported)")
     p_gen.add_argument("--duration", type=_parse_number, help="Video duration in seconds")
     p_gen.add_argument("--resolution", help="Resolution, e.g. 720p")
     p_gen.add_argument("--quality", help="Quality level, e.g. low, medium, high, hd")
     p_gen.add_argument("--n", type=int, help="Number of outputs")
-    p_gen.add_argument("-P", "--param", action="append", help="Extra key=value body parameter (repeatable; supports JSON and @path)")
+    p_gen.add_argument("-P", "--param", action="append", help="Extra key=value body parameter (repeatable; supports dot keys, JSON, and @path)")
     p_gen.add_argument("--out", help="Output directory, file path, or template (e.g. ./out/{index}{ext})")
     p_gen.add_argument("--no-wait", action="store_true", help="Return immediately after async submission")
     p_gen.add_argument("--wait-timeout", type=float, help="Max wait seconds for async tasks")
     p_gen.add_argument("--dry-run", action="store_true", help="Preview resolved request without calling the API")
     p_gen.add_argument("--json", action="store_true", help="Output formatted JSON")
     p_gen.set_defaults(func=cmd_generate)
+
+    p_batch = sub.add_parser("batch", help="Run multiple generation jobs concurrently from a JSON/YAML manifest")
+    p_batch.add_argument("--manifest", required=True, help="Path to a JSON or YAML batch manifest")
+    p_batch.add_argument("--provider", default="auto", help="Default provider ID override for jobs without provider")
+    p_batch.add_argument("--concurrency", type=int, help="Max concurrent workers (default: manifest or 3)")
+    p_batch.add_argument("--delay", type=float, help="Stagger seconds between initial worker starts (default: 0.2)")
+    p_batch.add_argument("--out-dir", help="Default output directory for jobs without explicit 'out'")
+    p_batch.add_argument("--no-wait", action="store_true", help="Return immediately after async submissions")
+    p_batch.add_argument("--wait-timeout", type=float, help="Max wait seconds for async tasks")
+    p_batch.add_argument("--dry-run", action="store_true", help="Preview all batch requests without calling APIs")
+    p_batch.add_argument("--json", action="store_true", help="Output formatted JSON")
+    p_batch.set_defaults(func=cmd_batch)
 
     p_stat = sub.add_parser("status", help="Check async task status once")
     p_stat.add_argument("--provider", help="Provider ID (auto-inferred from history if omitted)")

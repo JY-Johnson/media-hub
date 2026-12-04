@@ -29,10 +29,12 @@ from utils import (
     extract_path,
     http_json,
     load_env_layers,
+    load_prompt_text,
     load_providers_config,
     parse_extra_params,
     read_history,
     render_template,
+    resolve_size_from_aspect_ratio,
     save_base64_data,
 )
 
@@ -613,6 +615,129 @@ class TestMediaHubCore(unittest.TestCase):
         }
         extracted = openai_chat._extract_candidate_items(raw)
         self.assertEqual(extracted, [("url", "https://cdn.example.com/generated.png")])
+
+    def test_prompt_files_and_aspect_ratio_size_mapping(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p_style = Path(tmp) / "style.md"
+            p_scene = Path(tmp) / "scene.md"
+            p_style.write_text("Flat editorial vector style.", encoding="utf-8")
+            p_scene.write_text("A minimalist bridge at dawn.", encoding="utf-8")
+
+            combined = load_prompt_text("Warm palette.", [str(p_style), str(p_scene)])
+            self.assertEqual(combined, "Flat editorial vector style.\n\nA minimalist bridge at dawn.\n\nWarm palette.")
+
+            with self.assertRaises(ApiError):
+                load_prompt_text(None, None)
+
+        self.assertEqual(resolve_size_from_aspect_ratio(None, "16:9", {}), "1536x1024")
+        self.assertEqual(resolve_size_from_aspect_ratio(None, "3:4", {}), "1024x1536")
+        self.assertEqual(
+            resolve_size_from_aspect_ratio(None, "16:9", {"aspect_ratio_sizes": {"16:9": "1792x1024"}}),
+            "1792x1024",
+        )
+        # Explicit size always wins over aspect_ratio
+        self.assertEqual(resolve_size_from_aspect_ratio("512x512", "16:9", {}), "512x512")
+
+    def test_cli_prompt_file_ar_alias_and_batch_execution(self) -> None:
+        png_bytes = b"\x89PNG\r\n\x1a\nbatch"
+        b64 = base64.b64encode(png_bytes).decode("ascii")
+        ok_resp = json.dumps({"data": [{"b64_json": b64}]}).encode("utf-8")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proj = root / "proj"
+            prompts_dir = proj / "prompts"
+            (proj / ".media-hub").mkdir(parents=True)
+            prompts_dir.mkdir(parents=True)
+
+            (prompts_dir / "style.md").write_text("Clean editorial illustration.", encoding="utf-8")
+            (prompts_dir / "01.md").write_text("Cover scene with lighthouse.", encoding="utf-8")
+            (prompts_dir / "02.md").write_text("Architecture diagram.", encoding="utf-8")
+
+            (proj / ".media-hub" / "providers.yaml").write_text(
+                "providers:\n"
+                "  img_fast:\n"
+                "    enabled: true\n"
+                "    type: image\n"
+                "    protocol: openai_images\n"
+                "    base_url: https://img.example.com\n"
+                "    model: gpt-image-1\n"
+                "    capabilities: [t2i]\n"
+                "    auth:\n"
+                "      key_env: IMG_FAST_KEY\n",
+                encoding="utf-8",
+            )
+
+            manifest_path = prompts_dir / "jobs.yaml"
+            manifest_path.write_text(
+                f"defaults:\n"
+                f"  provider: img_fast\n"
+                f"  prompt_file: style.md\n"
+                f"  aspect_ratio: '16:9'\n"
+                f"  out_dir: {(proj / 'batch_out').as_posix()}\n"
+                f"jobs:\n"
+                f"  - id: cover\n"
+                f"    prompt_file: 01.md\n"
+                f"    out: {(proj / 'batch_out' / 'cover.png').as_posix()}\n"
+                f"  - id: diagram\n"
+                f"    prompt_file: 02.md\n"
+                f"    aspect_ratio: '3:4'\n"
+                f"  - id: broken\n"
+                f"    prompt_file: does_not_exist.md\n",
+                encoding="utf-8",
+            )
+
+            def run_cli(argv: list[str], extra_env: dict[str, str] | None = None) -> tuple[int, str, str]:
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                with (
+                    patch("pathlib.Path.cwd", return_value=proj),
+                    patch("pathlib.Path.home", return_value=root / "home"),
+                    patch.dict("os.environ", extra_env or {}, clear=False),
+                    contextlib.redirect_stdout(stdout),
+                    contextlib.redirect_stderr(stderr),
+                ):
+                    code = media_cli.main(argv)
+                return code, stdout.getvalue(), stderr.getvalue()
+
+            # Single generate with repeatable --prompt-file and --ar alias
+            code, out, _ = run_cli(
+                [
+                    "generate",
+                    "--provider",
+                    "img_fast",
+                    "--prompt-file",
+                    str(prompts_dir / "style.md"),
+                    "--prompt-file",
+                    str(prompts_dir / "01.md"),
+                    "--ar",
+                    "16:9",
+                    "--dry-run",
+                    "--json",
+                ],
+                extra_env={"IMG_FAST_KEY": "sk-ok"},
+            )
+            self.assertEqual(code, 0)
+            single = json.loads(out)
+            self.assertEqual(single["request"]["body"]["size"], "1536x1024")
+            self.assertIn("Clean editorial illustration.", single["request"]["body"]["prompt"])
+            self.assertIn("Cover scene with lighthouse.", single["request"]["body"]["prompt"])
+
+            # Concurrent batch with partial failure isolation
+            with patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(ok_resp)):
+                code, out, _ = run_cli(
+                    ["batch", "--manifest", str(manifest_path), "--concurrency", "2", "--delay", "0", "--json"],
+                    extra_env={"IMG_FAST_KEY": "sk-ok"},
+                )
+            self.assertEqual(code, media_cli.EXIT_ERROR)
+            report = json.loads(out)
+            self.assertEqual(report["status"], "partial")
+            self.assertEqual(report["total"], 3)
+            self.assertEqual(report["succeeded"], 2)
+            self.assertEqual(report["failed"], 1)
+            self.assertEqual([r["id"] for r in report["results"]], ["cover", "diagram", "broken"])
+            self.assertTrue((proj / "batch_out" / "cover.png").is_file())
+            self.assertEqual(report["results"][2]["status"], "error")
 
     def test_custom_adapter_async_hooks(self) -> None:
         fake_mod = types.ModuleType("adapters.custom.demo_plugin")

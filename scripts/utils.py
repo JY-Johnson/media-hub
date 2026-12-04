@@ -27,6 +27,17 @@ ENV_PLACEHOLDER_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 TEMPLATE_VAR_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 DEFAULT_USER_AGENT = "media-hub/1.0"
 SENSITIVE_HEADER_TOKENS = ("auth", "key", "token", "secret", "cookie")
+DEFAULT_ASPECT_RATIO_SIZES: dict[str, str] = {
+    "1:1": "1024x1024",
+    "16:9": "1536x1024",
+    "9:16": "1024x1536",
+    "4:3": "1536x1024",
+    "3:4": "1024x1536",
+    "3:2": "1536x1024",
+    "2:3": "1024x1536",
+    "21:9": "1536x1024",
+    "2.35:1": "1536x1024",
+}
 
 
 class ApiError(RuntimeError):
@@ -630,6 +641,98 @@ def download_file(
     target = _build_target_file(out_target, prefix, index, ext)
     target.write_bytes(raw_bytes)
     return target
+
+
+def load_prompt_text(prompt: str | None, prompt_files: str | list[str] | None = None) -> str:
+    """Assemble final prompt text from one or more prompt files and/or inline --prompt."""
+    chunks: list[str] = []
+    files: list[str]
+    if not prompt_files:
+        files = []
+    elif isinstance(prompt_files, str):
+        files = [prompt_files]
+    else:
+        files = [f for f in prompt_files if f]
+
+    for file_spec in files:
+        path = Path(file_spec).expanduser()
+        if not path.is_file():
+            raise ApiError(f"Prompt file not found: {file_spec}")
+        text = path.read_text(encoding="utf-8").strip()
+        if text:
+            chunks.append(text)
+
+    if prompt and prompt.strip():
+        chunks.append(prompt.strip())
+
+    combined = "\n\n".join(chunks).strip()
+    if not combined:
+        raise ApiError("Prompt is required. Pass --prompt and/or --prompt-file.")
+    return combined
+
+
+def resolve_size_from_aspect_ratio(
+    explicit_size: str | None,
+    explicit_aspect_ratio: str | None,
+    provider_cfg: dict[str, Any],
+) -> str | None:
+    """Resolve pixel size from explicit size, aspect ratio mapping, or provider defaults."""
+    if explicit_size:
+        return explicit_size
+
+    defaults = provider_cfg.get("defaults") or {}
+    ratio_map = dict(DEFAULT_ASPECT_RATIO_SIZES)
+    custom_map = provider_cfg.get("aspect_ratio_sizes") or {}
+    if isinstance(custom_map, dict):
+        for k, v in custom_map.items():
+            if v:
+                ratio_map[str(k).strip()] = str(v).strip()
+
+    if explicit_aspect_ratio:
+        mapped = ratio_map.get(str(explicit_aspect_ratio).strip())
+        if mapped:
+            return mapped
+
+    if defaults.get("size"):
+        return str(defaults["size"])
+
+    default_ar = defaults.get("aspect_ratio")
+    if default_ar:
+        return ratio_map.get(str(default_ar).strip())
+    return None
+
+
+def load_manifest_file(path: str | Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Load a JSON or YAML batch manifest into (defaults, jobs)."""
+    manifest_path = Path(path).expanduser()
+    if not manifest_path.is_file():
+        raise ApiError(f"Batch manifest not found: {path}")
+    text = manifest_path.read_text(encoding="utf-8")
+    if manifest_path.suffix.lower() == ".json":
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ApiError(f"Invalid JSON in batch manifest {path}: {exc}") from exc
+    else:
+        if yaml is None:
+            raise ApiError("PyYAML is required to load YAML manifests. Install it with: pip install pyyaml")
+        data = yaml.safe_load(text)
+
+    if isinstance(data, list):
+        jobs = data
+        defaults: dict[str, Any] = {}
+    elif isinstance(data, dict) and isinstance(data.get("jobs"), list):
+        defaults = dict(data.get("defaults") or {})
+        jobs = data["jobs"]
+    else:
+        raise ApiError(f"Batch manifest {path} must be a list of jobs or a mapping with a 'jobs' list.")
+
+    if not jobs:
+        raise ApiError(f"Batch manifest {path} contains no jobs.")
+    for idx, job in enumerate(jobs):
+        if not isinstance(job, dict):
+            raise ApiError(f"Job #{idx + 1} in {path} must be a mapping/object.")
+    return defaults, jobs
 
 
 def append_history(history_path: str | Path, record: dict[str, Any]) -> None:

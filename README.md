@@ -20,6 +20,10 @@
   - `POST` 提交仅重试 `HTTP 429`，绝不对 `5xx`/超时自动重提交，避免双倍扣费
   - 提交后立即落盘 `~/.media-hub/history.jsonl`，支持 `history` / `status` / `wait` 断点恢复
   - 语义退出码：`0` 完成或已提交、`1` 错误、`2` 异步任务仍在运行（等待超时）
+- **面向批量创作的工程体验**
+  - `--prompt-file`（可重复拼接多个 `.md` / `.txt` 提示词文件），彻底避免多行/长 Prompt 的终端引号转义问题
+  - `batch --manifest jobs.yaml --concurrency 3` 并发批量出图（支持全局风格拼接、启动错峰限频、单任务失败隔离与 `--dry-run` 整批预演）
+  - `--ar` / `--aspect-ratio` 自动映射合法像素 `size`（如 `16:9` → `1536x1024`，可在 `providers.yaml` 中按厂商自定义 `aspect_ratio_sizes`）
 - **零风险调试与智能路由**
   - `--dry-run --json` 预演完整请求（密钥自动脱敏、大段 base64 自动折叠），零费用验证新厂商配置
   - 支持 `--provider auto` 按任务能力（`t2i` / `i2i` / `t2v` / `i2v`）与优先级自动选择就绪通道
@@ -71,8 +75,14 @@ python scripts/media_cli.py generate --provider openai_compat_image --prompt "mi
 ### 4. 生成图像与视频
 
 ```bash
-# 文生图（自动路由或指定 --provider）
-python scripts/media_cli.py generate --prompt "cyberpunk street in rain, 35mm film" --size 1024x1024 --json
+# 文生图（自动路由或指定 --provider；--ar 自动映射合法 size）
+python scripts/media_cli.py generate --prompt "cyberpunk street in rain, 35mm film" --ar 16:9 --json
+
+# 从提示词文件拼接生成（适合长 Prompt / 风格复用）
+python scripts/media_cli.py generate --prompt-file ./prompts/style.md --prompt-file ./prompts/01-cover.md --out ./outputs/cover.png --json
+
+# 并发批量出图（从 JSON/YAML 清单一次生成整套配图/PPT/漫画）
+python scripts/media_cli.py batch --manifest ./jobs.yaml --concurrency 3 --json
 
 # 多图参考编辑 + 蒙版重绘
 python scripts/media_cli.py generate --provider openai_compat_image \
