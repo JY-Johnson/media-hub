@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import http.client
 import io
 import json
 import sys
@@ -486,6 +487,132 @@ class TestMediaHubCore(unittest.TestCase):
             tasks = json.loads(out)["tasks"]
             self.assertEqual(tasks[0]["task_id"], "job-42")
             self.assertEqual(tasks[0]["status"], "running")
+
+            # status without --provider auto-infers slow_vid from history
+            with patch("urllib.request.urlopen", side_effect=fake_still_running):
+                code, out, _ = run_cli(
+                    ["status", "--task-id", "job-42", "--json"],
+                    extra_env={"SLOW_VID_KEY": "sk-vid"},
+                )
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(out)["provider"], "slow_vid")
+
+            # init creates user .env and providers.yaml idempotently without overwriting
+            code, out, _ = run_cli(["init", "--json"])
+            self.assertEqual(code, 0)
+            init1 = json.loads(out)
+            self.assertEqual(len(init1["created"]), 2)
+            self.assertEqual(init1["skipped"], [])
+
+            code, out, _ = run_cli(["init", "--json"])
+            self.assertEqual(code, 0)
+            init2 = json.loads(out)
+            self.assertEqual(init2["created"], [])
+            self.assertEqual(len(init2["skipped"]), 2)
+
+    def test_empty_nested_dict_omitted_and_dot_params(self) -> None:
+        rendered = render_template(
+            {
+                "modalities": ["image", "text"],
+                "image_config": {"aspect_ratio": "{{aspect_ratio}}"},
+            },
+            {"aspect_ratio": None},
+            omit_empty=True,
+        )
+        self.assertEqual(rendered, {"modalities": ["image", "text"]})
+
+        nested = parse_extra_params(["input.seed=42", "input.cfg=7.5"])
+        self.assertEqual(nested, {"input": {"seed": 42, "cfg": 7.5}})
+
+    def test_remote_disconnected_retried_on_get_and_wrapped_on_post(self) -> None:
+        calls = {"count": 0}
+
+        def fake_disconnect_then_ok(req, timeout=120):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise http.client.RemoteDisconnected("closed")
+            return _FakeHTTPResponse(b'{"ok": true}')
+
+        with patch("urllib.request.urlopen", side_effect=fake_disconnect_then_ok), patch("time.sleep"):
+            res = http_json("GET", "https://api.example.com/status", retry_network=True)
+            self.assertEqual(res, {"ok": True})
+            self.assertEqual(calls["count"], 2)
+
+        with patch("urllib.request.urlopen", side_effect=http.client.RemoteDisconnected("closed")):
+            with self.assertRaises(ApiError):
+                http_json("POST", "https://api.example.com/submit", json_body={"a": 1})
+
+    def test_async_rest_two_step_result_url_and_no_duplicate_extra_params(self) -> None:
+        video_bytes = b"fal-mp4"
+        submitted_bodies: list[dict] = []
+
+        def fake_urlopen(req, timeout=120):
+            if req.full_url == "https://queue.fal.run/fal-ai/kling":
+                submitted_bodies.append(json.loads(req.data.decode("utf-8")))
+                return _FakeHTTPResponse(b'{"request_id": "req-7"}')
+            if req.full_url == "https://queue.fal.run/fal-ai/kling/requests/req-7/status":
+                return _FakeHTTPResponse(
+                    b'{"status": "COMPLETED", "response_url": "https://queue.fal.run/fal-ai/kling/requests/req-7"}'
+                )
+            if req.full_url == "https://queue.fal.run/fal-ai/kling/requests/req-7":
+                return _FakeHTTPResponse(b'{"video": {"url": "https://cdn.fal.media/out.mp4"}}')
+            return _FakeHTTPResponse(video_bytes, headers={"Content-Type": "video/mp4"})
+
+        cfg = {
+            "type": "video",
+            "protocol": "async_rest",
+            "base_url": "https://queue.fal.run",
+            "model": "fal-ai/kling",
+            "auth": {"prefix": "Key ", "key_env": "FAL_KEY"},
+            "submit": {
+                "path": "/{{model}}",
+                "body_template": {"prompt": "{{prompt}}", "nested": {"seed": "{{seed}}"}},
+                "omit_empty": True,
+                "task_id_path": "request_id",
+            },
+            "poll": {
+                "path": "/{{model}}/requests/{{task_id}}/status",
+                "interval_sec": 0.01,
+                "timeout_sec": 5,
+                "status_path": "status",
+                "done_values": ["COMPLETED"],
+                "fail_values": ["FAILED"],
+                "result_url_path": "response_url",
+                "output_urls_path": "video.url",
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = {
+                "provider_id": "fal",
+                "env": {"FAL_KEY": "fal-secret"},
+                "output_dir": str(Path(tmp) / "out"),
+                "history_file": str(Path(tmp) / "history.jsonl"),
+                "timeout_sec": 30,
+            }
+            with patch("urllib.request.urlopen", side_effect=fake_urlopen), patch("time.sleep"):
+                res = async_rest.run(
+                    cfg,
+                    {"prompt": "clouds", "extra_params": {"seed": 99, "cfg_scale": 6.5}},
+                    ctx,
+                )
+                self.assertEqual(res["status"], "completed")
+                self.assertEqual(Path(res["outputs"][0]).read_bytes(), video_bytes)
+                # 'seed' was consumed by body_template and NOT duplicated at top level; 'cfg_scale' was merged
+                self.assertEqual(submitted_bodies[0], {"prompt": "clouds", "nested": {"seed": 99}, "cfg_scale": 6.5})
+
+    def test_openai_chat_prefers_structured_images_over_text_links(self) -> None:
+        raw = {
+            "choices": [
+                {
+                    "message": {
+                        "images": [{"image_url": {"url": "https://cdn.example.com/generated.png"}}],
+                        "content": "See docs at https://docs.example.com/image-guide for details.",
+                    }
+                }
+            ]
+        }
+        extracted = openai_chat._extract_candidate_items(raw)
+        self.assertEqual(extracted, [("url", "https://cdn.example.com/generated.png")])
 
     def test_custom_adapter_async_hooks(self) -> None:
         fake_mod = types.ModuleType("adapters.custom.demo_plugin")

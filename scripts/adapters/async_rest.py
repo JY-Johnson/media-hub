@@ -14,6 +14,7 @@ from utils import (
     download_file,
     ensure_output_dir,
     extract_path,
+    find_template_vars,
     http_json,
     join_url,
     normalize_media_list,
@@ -94,14 +95,36 @@ def check_status(
     fail_values = {str(v) for v in (poll_cfg.get("fail_values") or ["failed", "error", "FAILED", "cancelled"])}
 
     if status_val in done_values:
-        urls = _normalize_string_list(extract_path(raw, poll_cfg.get("output_urls_path")))
-        b64s = _normalize_string_list(extract_path(raw, poll_cfg.get("output_b64_path")))
+        result_payload = raw
+        result_url: str | None = None
+        if poll_cfg.get("result_url_path"):
+            extracted_url = extract_path(raw, poll_cfg.get("result_url_path"))
+            if isinstance(extracted_url, str) and extracted_url.strip():
+                result_url = join_url(resolved["base_url"], extracted_url.strip())
+        elif poll_cfg.get("result_path"):
+            rendered_result_path = render_template(poll_cfg.get("result_path"), vars_map)
+            if rendered_result_path:
+                result_url = join_url(resolved["base_url"], str(rendered_result_path))
+
+        if result_url:
+            result_payload = http_json(
+                poll_cfg.get("result_method", "GET"),
+                result_url,
+                headers=headers,
+                timeout=timeout,
+                max_retries=2,
+                retry_statuses=(429, 500, 502, 503, 504),
+                retry_network=True,
+            )
+
+        urls = _normalize_string_list(extract_path(result_payload, poll_cfg.get("output_urls_path")))
+        b64s = _normalize_string_list(extract_path(result_payload, poll_cfg.get("output_b64_path")))
         return {
             "state": "completed",
             "remote_status": status_val,
             "output_urls": urls,
             "output_b64": b64s,
-            "raw": raw,
+            "raw": result_payload,
         }
     if status_val in fail_values:
         err_detail = extract_path(raw, poll_cfg.get("error_path")) or raw
@@ -305,12 +328,19 @@ def run(provider_cfg: dict[str, Any], params: dict[str, Any], context: dict[str,
     body_template = submit_cfg.get("body_template") or {}
     body = render_template(body_template, variables, omit_empty=omit_empty)
 
+    referenced_vars = (
+        find_template_vars(submit_cfg.get("path", ""))
+        | find_template_vars(submit_cfg.get("extra_headers") or {})
+        | find_template_vars(body_template)
+        | find_template_vars(resolved.get("extra_body") or {})
+    )
     extra_body = render_template(resolved.get("extra_body") or {}, variables, omit_empty=omit_empty)
     if isinstance(body, dict) and isinstance(extra_body, dict) and extra_body:
         body = deep_merge_dicts(body, extra_body)
     if isinstance(body, dict) and extra_params:
-        # Merge ad-hoc --param overrides directly into the request body.
-        body = deep_merge_dicts(body, extra_params)
+        unconsumed = {k: v for k, v in extra_params.items() if k not in referenced_vars}
+        if unconsumed:
+            body = deep_merge_dicts(body, unconsumed)
 
     if params.get("dry_run"):
         poll_path = render_template(poll_cfg.get("path", ""), {"task_id": "<task_id>", "model": variables["model"]})

@@ -71,6 +71,7 @@ For arbitrary asynchronous video or image APIs:
   - `timeout_sec`: max wait time before returning `status: "running"` with exit code `2`
   - `max_consecutive_errors`: transient 5xx/network errors tolerated during polling before aborting (default `3`)
   - `status_path`, `done_values`, `fail_values`, `error_path`
+  - `result_url_path` or `result_path` (optional): for two-step queue APIs (such as Fal.ai) where the status endpoint only reports completion and points to a separate result URL (`response_url`) to fetch final outputs.
   - `output_urls_path` and/or `output_b64_path`: supports dot notation, list index (`items.0.url`), or `*` wildcard (`data.images.*.url`).
   - `download_auth`: `true` to send provider auth headers when downloading outputs; `download_headers` for custom headers.
 

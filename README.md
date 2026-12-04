@@ -40,20 +40,12 @@ cd media-hub
 pip install -r requirements.txt
 ```
 
-### 2. 配置密钥与厂商
+### 2. 初始化配置目录与密钥
 
-将 `.env.example` 复制到用户目录（推荐全局共用，不进项目仓库）：
+一行命令安全初始化 `~/.media-hub/.env` 与 `~/.media-hub/providers.yaml`（不会覆盖已有文件）：
 
 ```bash
-# macOS / Linux
-mkdir -p ~/.media-hub
-cp .env.example ~/.media-hub/.env
-```
-
-```powershell
-# Windows (PowerShell)
-New-Item -ItemType Directory -Force "$HOME\.media-hub" | Out-Null
-Copy-Item ".\.env.example" "$HOME\.media-hub\.env"
+python scripts/media_cli.py init --json
 ```
 
 编辑 `~/.media-hub/.env`，填入你需要启用的厂商 `BASE_URL` 和 `API_KEY`。

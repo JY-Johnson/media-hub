@@ -134,7 +134,9 @@ providers:
       done_values: ["COMPLETED"]
       fail_values: ["FAILED", "CANCELLED"]
       error_path: "error"
-      output_urls_path: "response.video.url"
+      # Fal queue /status returns response_url; Media Hub fetches it automatically on COMPLETED
+      result_url_path: "response_url"
+      output_urls_path: "video.url"
     defaults:
       duration: 5
       aspect_ratio: "16:9"

@@ -305,24 +305,82 @@ def cmd_generate(args: argparse.Namespace) -> int:
     return EXIT_RUNNING if res.get("status") == "running" else EXIT_OK
 
 
+def _resolve_provider_for_task(cfg: dict[str, Any], provider_arg: str | None, task_id: str) -> str:
+    if provider_arg:
+        return provider_arg
+    defaults = cfg.get("defaults") or {}
+    history_file = defaults.get("history_file", "~/.media-hub/history.jsonl")
+    matches = read_history(history_file, limit=1, task_id=task_id)
+    if matches and matches[0].get("provider"):
+        return str(matches[0]["provider"])
+    raise ApiError(
+        f"Could not infer provider for task '{task_id}' from history. Pass --provider explicitly."
+    )
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    target_dir = (Path.cwd() / ".media-hub") if args.scope == "project" else (Path.home() / ".media-hub")
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    created: list[str] = []
+    skipped: list[str] = []
+
+    env_dst = target_dir / ".env"
+    if env_dst.exists():
+        skipped.append(str(env_dst))
+    else:
+        env_src = SKILL_DIR / ".env.example"
+        content = env_src.read_text(encoding="utf-8") if env_src.is_file() else "# Media Hub API secrets\n"
+        env_dst.write_text(content, encoding="utf-8")
+        created.append(str(env_dst))
+
+    providers_dst = target_dir / "providers.yaml"
+    if providers_dst.exists():
+        skipped.append(str(providers_dst))
+    else:
+        starter = (
+            "# Custom Media Hub providers (deep-merged over skill defaults)\n"
+            "# Copy ready-to-use templates from references/provider-templates.yaml\n"
+            "defaults:\n"
+            "  # default_image_provider: openai_gpt_image\n"
+            "  # default_video_provider: fal_video_async\n"
+            "providers: {}\n"
+        )
+        providers_dst.write_text(starter, encoding="utf-8")
+        created.append(str(providers_dst))
+
+    _emit(
+        {
+            "status": "ok",
+            "scope": args.scope,
+            "directory": str(target_dir),
+            "created": created,
+            "skipped": skipped,
+        },
+        args.json,
+    )
+    return EXIT_OK
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     cfg, env = _load_runtime(Path.cwd())
-    pcfg = _get_provider(cfg, args.provider)
+    provider_id = _resolve_provider_for_task(cfg, args.provider, args.task_id)
+    pcfg = _get_provider(cfg, provider_id)
     ready, missing = check_provider_readiness(pcfg, env)
     if not ready:
-        raise ApiError(f"Provider '{args.provider}' is not ready. Missing env vars: {', '.join(missing)}")
+        raise ApiError(f"Provider '{provider_id}' is not ready. Missing env vars: {', '.join(missing)}")
     adapter = get_adapter(pcfg.get("protocol", ""))
     if not hasattr(adapter, "check_status"):
         raise ApiError(
-            f"Provider '{args.provider}' uses protocol '{pcfg.get('protocol')}' which does not support task status."
+            f"Provider '{provider_id}' uses protocol '{pcfg.get('protocol')}' which does not support task status."
         )
-    ctx = _build_context(args.provider, cfg, env)
+    ctx = _build_context(provider_id, cfg, env)
     if args.model and pcfg.get("protocol") == "async_rest":
         res = adapter.check_status(pcfg, args.task_id, ctx, model_override=args.model)
     else:
         res = adapter.check_status(pcfg, args.task_id, ctx)
     res.pop("raw", None)
-    res["provider"] = args.provider
+    res["provider"] = provider_id
     res["task_id"] = args.task_id
     _emit(res, args.json)
     return EXIT_OK
@@ -330,19 +388,20 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 def cmd_wait(args: argparse.Namespace) -> int:
     cfg, env = _load_runtime(Path.cwd())
-    pcfg = _get_provider(cfg, args.provider)
+    provider_id = _resolve_provider_for_task(cfg, args.provider, args.task_id)
+    pcfg = _get_provider(cfg, provider_id)
     ready, missing = check_provider_readiness(pcfg, env)
     if not ready:
-        raise ApiError(f"Provider '{args.provider}' is not ready. Missing env vars: {', '.join(missing)}")
+        raise ApiError(f"Provider '{provider_id}' is not ready. Missing env vars: {', '.join(missing)}")
     adapter = get_adapter(pcfg.get("protocol", ""))
     if not hasattr(adapter, "wait_for_task"):
         raise ApiError(
-            f"Provider '{args.provider}' uses protocol '{pcfg.get('protocol')}' which cannot be waited on."
+            f"Provider '{provider_id}' uses protocol '{pcfg.get('protocol')}' which cannot be waited on."
         )
     params = {"out": args.out, "wait_timeout": args.wait_timeout, "model": args.model}
-    res = adapter.wait_for_task(pcfg, args.task_id, params, _build_context(args.provider, cfg, env))
+    res = adapter.wait_for_task(pcfg, args.task_id, params, _build_context(provider_id, cfg, env))
     res.pop("raw", None)
-    res["provider"] = args.provider
+    res["provider"] = provider_id
     _emit(res, args.json)
     return EXIT_RUNNING if res.get("status") == "running" else EXIT_OK
 
@@ -364,6 +423,11 @@ def cmd_history(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="media_cli", description="Unified multi-provider image & video CLI")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p_init = sub.add_parser("init", help="Initialize .env and providers.yaml without overwriting existing files")
+    p_init.add_argument("--scope", choices=["user", "project"], default="user", help="Target config scope (default: user)")
+    p_init.add_argument("--json", action="store_true", help="Output formatted JSON")
+    p_init.set_defaults(func=cmd_init)
 
     p_doc = sub.add_parser("doctor", help="Check provider configuration and missing env vars")
     p_doc.add_argument("--json", action="store_true", help="Output formatted JSON")
@@ -405,14 +469,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.set_defaults(func=cmd_generate)
 
     p_stat = sub.add_parser("status", help="Check async task status once")
-    p_stat.add_argument("--provider", required=True)
+    p_stat.add_argument("--provider", help="Provider ID (auto-inferred from history if omitted)")
     p_stat.add_argument("--task-id", required=True)
     p_stat.add_argument("--model", help="Optional model override if poll URL depends on {{model}}")
     p_stat.add_argument("--json", action="store_true")
     p_stat.set_defaults(func=cmd_status)
 
     p_wait = sub.add_parser("wait", help="Poll an async task until completion")
-    p_wait.add_argument("--provider", required=True)
+    p_wait.add_argument("--provider", help="Provider ID (auto-inferred from history if omitted)")
     p_wait.add_argument("--task-id", required=True)
     p_wait.add_argument("--model", help="Optional model override if poll URL depends on {{model}}")
     p_wait.add_argument("--out", help="Output directory, file path, or template")
@@ -431,6 +495,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

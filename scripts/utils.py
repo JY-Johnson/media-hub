@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import http.client
 import json
 import mimetypes
 import os
@@ -226,8 +227,23 @@ def summarize_payload_for_dry_run(obj: Any) -> Any:
     return obj
 
 
+def _set_nested(target: dict[str, Any], key: str, value: Any) -> None:
+    parts = [p.strip() for p in key.split(".") if p.strip()]
+    if len(parts) <= 1:
+        target[key] = value
+        return
+    cur = target
+    for part in parts[:-1]:
+        existing = cur.get(part)
+        if not isinstance(existing, dict):
+            existing = {}
+            cur[part] = existing
+        cur = existing
+    cur[parts[-1]] = value
+
+
 def parse_extra_params(pairs: list[str] | None) -> dict[str, Any]:
-    """Parse repeatable key=value CLI overrides (supports JSON literals and @path files)."""
+    """Parse repeatable key=value CLI overrides (supports dot keys, JSON literals, and @path files)."""
     result: dict[str, Any] = {}
     for pair in pairs or []:
         if "=" not in pair:
@@ -238,13 +254,13 @@ def parse_extra_params(pairs: list[str] | None) -> dict[str, Any]:
             raise ApiError(f"Invalid --param '{pair}': empty key.")
         val_str = raw_val.strip()
         if val_str.startswith("@") and len(val_str) > 1:
-            result[key] = resolve_media_input(val_str[1:], mode="base64_data_url")
+            _set_nested(result, key, resolve_media_input(val_str[1:], mode="base64_data_url"))
             continue
         try:
             parsed = json.loads(val_str)
-            result[key] = parsed
+            _set_nested(result, key, parsed)
         except json.JSONDecodeError:
-            result[key] = raw_val
+            _set_nested(result, key, raw_val)
     return result
 
 
@@ -351,12 +367,12 @@ def http_request(
                 attempt += 1
                 continue
             raise ApiError(f"HTTP {exc.code} calling {url}: {err_body}", status_code=exc.code, body=err_body) from exc
-        except (urllib.error.URLError, TimeoutError, socket.timeout) as exc:
+        except (urllib.error.URLError, TimeoutError, socket.timeout, http.client.HTTPException, OSError) as exc:
             if retry_network and attempt < max_retries:
                 time.sleep(min(8.0, 1.0 * (2**attempt)))
                 attempt += 1
                 continue
-            reason = getattr(exc, "reason", str(exc))
+            reason = getattr(exc, "reason", None) or str(exc) or exc.__class__.__name__
             raise ApiError(f"Network error calling {url}: {reason}") from exc
 
 
@@ -424,6 +440,20 @@ def extract_path(data: Any, path: str | None) -> Any:
     return _walk(data, path.split("."))
 
 
+def find_template_vars(obj: Any) -> set[str]:
+    """Collect all {{var}} placeholder names referenced in a nested template structure."""
+    found: set[str] = set()
+    if isinstance(obj, str):
+        found.update(TEMPLATE_VAR_RE.findall(obj))
+    elif isinstance(obj, dict):
+        for val in obj.values():
+            found.update(find_template_vars(val))
+    elif isinstance(obj, list):
+        for item in obj:
+            found.update(find_template_vars(item))
+    return found
+
+
 def render_template(obj: Any, variables: dict[str, Any], omit_empty: bool = False) -> Any:
     """Recursively replace {{var}} placeholders; preserve non-string types on exact match."""
     if isinstance(obj, str):
@@ -433,12 +463,12 @@ def render_template(obj: Any, variables: dict[str, Any], omit_empty: bool = Fals
         return TEMPLATE_VAR_RE.sub(lambda m: "" if variables.get(m.group(1)) is None else str(variables.get(m.group(1))), obj)
     if isinstance(obj, list):
         rendered_list = [render_template(item, variables, omit_empty=omit_empty) for item in obj]
-        return [x for x in rendered_list if not (omit_empty and (x is None or x == "" or x == []))]
+        return [x for x in rendered_list if not (omit_empty and (x is None or x == "" or x == [] or x == {}))]
     if isinstance(obj, dict):
         rendered_dict: dict[str, Any] = {}
         for k, v in obj.items():
             rv = render_template(v, variables, omit_empty=omit_empty)
-            if omit_empty and (rv is None or rv == "" or rv == []):
+            if omit_empty and (rv is None or rv == "" or rv == [] or rv == {}):
                 continue
             rendered_dict[k] = rv
         return rendered_dict

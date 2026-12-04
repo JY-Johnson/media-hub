@@ -26,6 +26,7 @@ Let `<CLI>` be the path to `scripts/media_cli.py` alongside this `SKILL.md`.
 
 | Goal | Command |
 |---|---|
+| First-time setup (`~/.media-hub/.env` + `providers.yaml`) | `python "<CLI>" init --json` |
 | Inspect ready providers | `python "<CLI>" list --ready --json` |
 | Diagnose missing keys / config layers | `python "<CLI>" doctor --json` |
 | Inspect one provider's defaults & endpoints | `python "<CLI>" show --provider <id> --json` |
@@ -33,9 +34,9 @@ Let `<CLI>` be the path to `scripts/media_cli.py` alongside this `SKILL.md`.
 | Generate image (auto or explicit provider) | `python "<CLI>" generate [--provider <id>] --prompt "..." [--size 1024x1024] [--aspect-ratio 16:9] --json` |
 | Edit / combine with reference image(s) | `python "<CLI>" generate --provider <id> --prompt "..." --image ./a.png [--image ./b.png] [--mask ./mask.png] --json` |
 | Generate video (text or first/last frame) | `python "<CLI>" generate --provider <id> --prompt "..." [--first-frame ./f1.png] [--last-frame ./f2.png] [--duration 5] [--aspect-ratio 16:9] --json` |
-| Pass vendor-specific extra parameters | `python "<CLI>" generate --provider <id> --prompt "..." -P seed=42 -P guidance_scale=7.5 --json` |
+| Pass vendor-specific extra parameters | `python "<CLI>" generate --provider <id> --prompt "..." -P seed=42 -P input.cfg=7.5 --json` |
 | Check recent async tasks / recover `task_id` | `python "<CLI>" history --limit 10 --json` |
-| Check or resume an async task | `python "<CLI>" status --provider <id> --task-id <id> --json` / `wait --provider <id> --task-id <id> --json` |
+| Check or resume an async task (`--provider` optional if in history) | `python "<CLI>" status --task-id <id> --json` / `wait --task-id <id> --json` |
 
 ## Workflow
 

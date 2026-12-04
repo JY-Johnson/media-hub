@@ -63,16 +63,20 @@ def _extract_candidate_items(raw: dict[str, Any]) -> list[tuple[str, str]]:
     items: list[tuple[str, str]] = []
     for choice in raw.get("choices") or []:
         msg = choice.get("message") or {}
+        structured: list[tuple[str, str]] = []
+        text_chunks: list[str] = []
+
         for img in msg.get("images") or []:
             if isinstance(img, str):
-                items.append(("url", img.strip()))
+                structured.append(("url", img.strip()))
             elif isinstance(img, dict):
                 if img.get("b64_json"):
-                    items.append(("b64", str(img["b64_json"])))
+                    structured.append(("b64", str(img["b64_json"])))
                 else:
                     url = (img.get("image_url") or {}).get("url") or img.get("url")
                     if url:
-                        items.append(("url", str(url).strip()))
+                        structured.append(("url", str(url).strip()))
+
         content = msg.get("content")
         if isinstance(content, list):
             for part in content:
@@ -81,18 +85,23 @@ def _extract_candidate_items(raw: dict[str, Any]) -> list[tuple[str, str]]:
                 if part.get("type") == "image_url":
                     url = (part.get("image_url") or {}).get("url")
                     if url:
-                        items.append(("url", str(url).strip()))
+                        structured.append(("url", str(url).strip()))
                 elif part.get("inline_data") and isinstance(part["inline_data"], dict):
                     idata = part["inline_data"]
                     if idata.get("data"):
                         mime = idata.get("mime_type") or "image/png"
-                        items.append(("url", f"data:{mime};base64,{idata['data']}"))
+                        structured.append(("url", f"data:{mime};base64,{idata['data']}"))
                 elif isinstance(part.get("text"), str):
-                    for u in _extract_from_text(part["text"]):
-                        items.append(("url", u))
+                    text_chunks.append(part["text"])
         elif isinstance(content, str):
-            for u in _extract_from_text(content):
-                items.append(("url", u))
+            text_chunks.append(content)
+
+        if structured:
+            items.extend(structured)
+        else:
+            for chunk in text_chunks:
+                for u in _extract_from_text(chunk):
+                    items.append(("url", u))
 
     return list(dict.fromkeys(items))
 
