@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+.media-hub/
+outputs/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,140 @@
+# Real-world Provider Templates for Media Hub
+#
+# Copy any provider block below into:
+#   - ~/.media-hub/providers.yaml       (recommended: user-global, survives skill updates)
+#   - <project>/.media-hub/providers.yaml (project-local override)
+# And put the corresponding API keys into ~/.media-hub/.env.
+
+defaults:
+  # Optional explicit defaults when running `generate` without `--provider`:
+  # default_image_provider: openai_gpt_image
+  # default_video_provider: fal_video_async
+  output_dir: "./outputs/media-hub"
+  history_file: "~/.media-hub/history.jsonl"
+
+providers:
+  # 1. OpenAI Official / New-API / One-API (gpt-image-1, supports multi-image edit + mask)
+  openai_gpt_image:
+    enabled: true
+    type: image
+    protocol: openai_images
+    priority: 100
+    base_url: "${OPENAI_BASE_URL}"
+    model: "gpt-image-1"
+    best_for: "High-accuracy text rendering, photorealism, multi-reference editing, inpainting"
+    capabilities: ["t2i", "i2i"]
+    image_input_mode: "multipart"
+    auth:
+      header: "Authorization"
+      prefix: "Bearer "
+      key_env: "OPENAI_API_KEY"
+    endpoints:
+      generate: "/v1/images/generations"
+      edit: "/v1/images/edits"
+    defaults:
+      size: "1024x1024"
+      quality: "high"
+
+  # 2. OpenRouter Gemini Image (via /v1/chat/completions with modalities)
+  openrouter_gemini_image:
+    enabled: true
+    type: image
+    protocol: openai_chat
+    priority: 90
+    base_url: "https://openrouter.ai/api"
+    model: "google/gemini-2.5-flash-image-preview"
+    best_for: "Fast conversational image generation and style-consistent image editing"
+    capabilities: ["t2i", "i2i"]
+    image_input_mode: "base64_data_url"
+    auth:
+      header: "Authorization"
+      prefix: "Bearer "
+      key_env: "OPENROUTER_API_KEY"
+    endpoints:
+      chat: "/v1/chat/completions"
+    extra_body:
+      modalities: ["image", "text"]
+      image_config:
+        aspect_ratio: "{{aspect_ratio}}"
+
+  # 3. SiliconFlow Flux / Kolors (OpenAI-like JSON image endpoint)
+  siliconflow_flux:
+    enabled: true
+    type: image
+    protocol: openai_images
+    priority: 80
+    base_url: "https://api.siliconflow.cn"
+    model: "black-forest-labs/FLUX.1-schnell"
+    best_for: "Fast, low-cost drafts and rapid visual iteration"
+    capabilities: ["t2i"]
+    image_input_mode: "base64_data_url"
+    auth:
+      header: "Authorization"
+      prefix: "Bearer "
+      key_env: "SILICONFLOW_API_KEY"
+    endpoints:
+      generate: "/v1/images/generations"
+    defaults:
+      size: "1024x1024"
+
+  # 4. Volcengine Ark / Doubao Seedream (OpenAI-compatible JSON image API)
+  ark_seedream:
+    enabled: true
+    type: image
+    protocol: openai_images
+    priority: 85
+    base_url: "https://ark.cn-beijing.volces.com/api/v3"
+    model: "doubao-seedream-3-0-t2i-250415"
+    best_for: "Chinese typography, commercial posters, high-aesthetic illustration"
+    capabilities: ["t2i", "i2i"]
+    image_input_mode: "base64_data_url"
+    auth:
+      header: "Authorization"
+      prefix: "Bearer "
+      key_env: "ARK_API_KEY"
+    endpoints:
+      generate: "/images/generations"
+      edit: "/images/generations"
+    defaults:
+      size: "1024x1024"
+      response_format: "url"
+
+  # 5. Fal.ai Queue API (generic async image or video endpoint)
+  fal_video_async:
+    enabled: true
+    type: video
+    protocol: async_rest
+    priority: 90
+    base_url: "https://queue.fal.run"
+    model: "fal-ai/kling-video/v2/master/text-to-video"
+    best_for: "Asynchronous high-quality video generation on Fal queue"
+    capabilities: ["t2v", "i2v"]
+    image_input_mode: "base64_data_url"
+    auth:
+      header: "Authorization"
+      prefix: "Key "
+      key_env: "FAL_KEY"
+    submit:
+      method: "POST"
+      path: "/{{model}}"
+      body_template:
+        prompt: "{{prompt}}"
+        image_url: "{{first_frame}}"
+        duration: "{{duration}}"
+        aspect_ratio: "{{aspect_ratio}}"
+      omit_empty: true
+      task_id_path: "request_id"
+    poll:
+      method: "GET"
+      path: "/{{model}}/requests/{{task_id}}/status"
+      interval_sec: 5
+      timeout_sec: 600
+      max_consecutive_errors: 3
+      status_path: "status"
+      done_values: ["COMPLETED"]
+      fail_values: ["FAILED", "CANCELLED"]
+      error_path: "error"
+      output_urls_path: "response.video.url"
+    defaults:
+      duration: 5
+      aspect_ratio: "16:9"

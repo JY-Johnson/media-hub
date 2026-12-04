@@ -1,0 +1,88 @@
+# Media Hub Provider Registry
+#
+# Rules:
+# 1. Never store real API keys here. Use ${ENV_VAR_NAME} placeholders.
+# 2. Supported protocols: openai_images | openai_chat | async_rest | custom
+# 3. See references/custom-adapters.md for full field reference.
+
+defaults:
+  output_dir: "./outputs/media-hub"
+  history_file: "~/.media-hub/history.jsonl"
+  timeout_sec: 120
+
+providers:
+  # Example 1: Standard OpenAI-compatible image gateway (New API / One API / Official)
+  openai_compat_image:
+    enabled: true
+    type: image
+    protocol: openai_images
+    base_url: "${OPENAI_COMPAT_BASE_URL}"
+    model: "gpt-image-1"
+    best_for: "Standard OpenAI-compatible image generation and editing"
+    capabilities: ["t2i", "i2i"]
+    image_input_mode: "multipart"   # multipart | base64_data_url | url
+    auth:
+      header: "Authorization"
+      prefix: "Bearer "
+      key_env: "OPENAI_COMPAT_API_KEY"
+    endpoints:
+      generate: "/v1/images/generations"
+      edit: "/v1/images/edits"
+    defaults:
+      size: "1024x1024"
+
+  # Example 2: Chat-completion multimodal image endpoint (common in relay gateways)
+  relay_chat_image:
+    enabled: true
+    type: image
+    protocol: openai_chat
+    base_url: "${RELAY_CHAT_BASE_URL}"
+    model: "gemini-2.5-flash-image"
+    best_for: "Relay gateways exposing image models via /v1/chat/completions"
+    capabilities: ["t2i", "i2i"]
+    image_input_mode: "base64_data_url"
+    auth:
+      header: "Authorization"
+      prefix: "Bearer "
+      key_env: "RELAY_CHAT_API_KEY"
+    endpoints:
+      chat: "/v1/chat/completions"
+
+  # Example 3: Generic async REST video API (submit -> poll task_id -> download video)
+  vendor_async_video:
+    enabled: true
+    type: video
+    protocol: async_rest
+    base_url: "${VENDOR_VIDEO_BASE_URL}"
+    model: "video-gen-v1"
+    best_for: "Third-party asynchronous text-to-video and image-to-video APIs"
+    capabilities: ["t2v", "i2v"]
+    image_input_mode: "base64_data_url"   # or "url" if vendor requires public URL
+    auth:
+      header: "Authorization"
+      prefix: "Bearer "
+      key_env: "VENDOR_VIDEO_API_KEY"
+    submit:
+      method: "POST"
+      path: "/v1/videos/generations"
+      body_template:
+        model: "{{model}}"
+        prompt: "{{prompt}}"
+        image_url: "{{first_frame}}"
+        aspect_ratio: "{{aspect_ratio}}"
+        duration: "{{duration}}"
+      omit_empty: true
+      task_id_path: "data.task_id"
+    poll:
+      method: "GET"
+      path: "/v1/videos/tasks/{{task_id}}"
+      interval_sec: 5
+      timeout_sec: 600
+      status_path: "data.status"
+      done_values: ["succeeded", "completed", "SUCCESS", "done"]
+      fail_values: ["failed", "error", "FAILED", "cancelled"]
+      error_path: "data.error"
+      output_urls_path: "data.video.url"   # supports string or list of strings
+    defaults:
+      aspect_ratio: "16:9"
+      duration: 5
