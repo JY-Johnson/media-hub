@@ -21,7 +21,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import media_cli
-from adapters import async_rest, custom, openai_chat, openai_images
+from adapters import async_rest, cli_bridge, custom, openai_chat, openai_images
 from utils import (
     ApiError,
     check_provider_readiness,
@@ -807,6 +807,109 @@ class TestMediaHubCore(unittest.TestCase):
                 self.assertEqual(res["status"], "completed")
                 self.assertEqual(poll_calls["count"], 3)
                 self.assertEqual(Path(res["outputs"][0]).read_bytes(), video_bytes)
+
+    def test_cli_bridge_readiness_dry_run_json_and_filesystem_fallback(self) -> None:
+        # 1) Readiness checks binary availability without requiring API keys
+        missing_cfg = {"protocol": "cli_bridge", "type": "image", "cli": {"binary": "nonexistent_cli_xyz_999"}}
+        ready, missing = check_provider_readiness(missing_cfg, {})
+        self.assertFalse(ready)
+        self.assertEqual(missing, ["cli:nonexistent_cli_xyz_999"])
+
+        py_cfg_ready = {"protocol": "cli_bridge", "type": "image", "cli": {"binary": sys.executable}}
+        ready, missing = check_provider_readiness(py_cfg_ready, {})
+        self.assertTrue(ready)
+        self.assertEqual(missing, [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ref1 = root / "a.png"
+            ref2 = root / "b.png"
+            ref1.write_bytes(b"\x89PNG\r\n\x1a\na")
+            ref2.write_bytes(b"\x89PNG\r\n\x1a\nb")
+
+            # 2) Dry-run expands optional_args (including repeatable image refs) and stdin_template
+            dry_cfg = {
+                "type": "image",
+                "protocol": "cli_bridge",
+                "cli": {
+                    "binary": sys.executable,
+                    "args": ["-c", "pass", "{{prompt}}", "{{out_file}}"],
+                    "optional_args": {
+                        "model": ["-m", "{{model}}"],
+                        "image": ["--image", "@{{image}}"],
+                    },
+                    "stdin_template": "PROMPT={{prompt}}",
+                },
+            }
+            ctx = {
+                "provider_id": "bridge_test",
+                "env": {},
+                "output_dir": str(root / "out"),
+                "history_file": str(root / "h.jsonl"),
+                "timeout_sec": 30,
+            }
+            dry = cli_bridge.run(
+                dry_cfg,
+                {"prompt": "sunset", "image": [str(ref1), str(ref2)], "dry_run": True},
+                ctx,
+            )
+            self.assertEqual(dry["status"], "dry_run")
+            self.assertTrue(dry["request"]["binary_found"])
+            self.assertNotIn("-m", dry["request"]["command"])
+            self.assertEqual(dry["request"]["command"].count("--image"), 2)
+            self.assertEqual(dry["request"]["stdin"], "PROMPT=sunset")
+
+            # 3) Real subprocess execution: JSON stdout extraction + task_id
+            json_script = (
+                "import json, pathlib, sys; "
+                "out = pathlib.Path(sys.argv[1]); "
+                "out.write_bytes(b'PNGDATA'); "
+                "print(json.dumps({'id': 'cli-job-7', 'saved': [str(out)]}))"
+            )
+            json_cfg = {
+                "type": "image",
+                "protocol": "cli_bridge",
+                "cli": {
+                    "binary": sys.executable,
+                    "args": ["-c", json_script, "{{out_file}}"],
+                    "output_json_path": "saved",
+                    "task_id_json_path": "id",
+                },
+            }
+            res_json = cli_bridge.run(json_cfg, {"prompt": "forest"}, ctx)
+            self.assertEqual(res_json["status"], "completed")
+            self.assertEqual(res_json["task_id"], "cli-job-7")
+            self.assertEqual(Path(res_json["outputs"][0]).read_bytes(), b"PNGDATA")
+
+            # 4) Real subprocess execution: stdin prompt + filesystem fallback (no JSON stdout, e.g. codex exec -)
+            stdin_script = (
+                "import pathlib, sys; "
+                "txt = sys.stdin.read(); "
+                "out = pathlib.Path(sys.argv[1]); "
+                "out.write_bytes(txt.encode('utf-8'))"
+            )
+            fs_cfg = {
+                "type": "image",
+                "protocol": "cli_bridge",
+                "cli": {
+                    "binary": sys.executable,
+                    "args": ["-c", stdin_script, "{{out_file}}"],
+                    "stdin_template": "DRAW:{{prompt}}",
+                },
+            }
+            res_fs = cli_bridge.run(fs_cfg, {"prompt": "mountain"}, ctx)
+            self.assertEqual(res_fs["status"], "completed")
+            self.assertEqual(Path(res_fs["outputs"][0]).read_bytes(), b"DRAW:mountain")
+
+            # 5) Non-zero exit code raises structured ApiError
+            fail_cfg = {
+                "type": "image",
+                "protocol": "cli_bridge",
+                "cli": {"binary": sys.executable, "args": ["-c", "import sys; sys.stderr.write('boom'); sys.exit(3)"]},
+            }
+            with self.assertRaises(ApiError) as cm:
+                cli_bridge.run(fail_cfg, {"prompt": "x"}, ctx)
+            self.assertEqual(cm.exception.status_code, 3)
 
     def test_custom_adapter_async_hooks(self) -> None:
         fake_mod = types.ModuleType("adapters.custom.demo_plugin")

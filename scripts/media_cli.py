@@ -258,6 +258,13 @@ def cmd_show(args: argparse.Namespace) -> int:
             "timeout_sec": poll.get("timeout_sec", 600),
             "status_path": poll.get("status_path"),
         }
+    elif pcfg.get("protocol") == "cli_bridge":
+        cli_cfg = pcfg.get("cli") or {}
+        info["cli"] = {
+            "binary": cli_cfg.get("binary"),
+            "output_json_path": cli_cfg.get("output_json_path"),
+            "timeout_sec": cli_cfg.get("timeout_sec"),
+        }
     _emit(info, args.json)
     return EXIT_OK
 

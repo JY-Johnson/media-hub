@@ -140,3 +140,71 @@ providers:
     defaults:
       duration: 5
       aspect_ratio: "16:9"
+
+  # 6. CLI Bridge: WaveSpeed CLI (reuses local `wavespeed login` session, no API key needed in .env)
+  wavespeed_cli_image:
+    enabled: true
+    type: image
+    protocol: cli_bridge
+    priority: 85
+    best_for: "Generate/edit images via locally installed & authenticated WaveSpeed CLI"
+    capabilities: ["t2i", "i2i"]
+    image_input_mode: "path"
+    cli:
+      binary: "wavespeed"
+      args:
+        - "generate"
+        - "image"
+        - "{{prompt}}"
+        - "--download"
+        - "{{out_file}}"
+        - "--json"
+      optional_args:
+        model: ["-m", "{{model}}"]
+        aspect_ratio: ["--aspect-ratio", "{{aspect_ratio}}"]
+        resolution: ["--resolution", "{{resolution}}"]
+        image: ["--image", "@{{image}}"]
+      output_json_path: "saved"
+      task_id_json_path: "id"
+      timeout_sec: 300
+
+  # 7. CLI Bridge: Codex CLI (generic OAuth-backed CLI wrapper writing to {{out_file}})
+  codex_cli_image:
+    enabled: true
+    type: image
+    protocol: cli_bridge
+    priority: 75
+    best_for: "Bridge an authenticated local Codex CLI environment into Media Hub workflows"
+    capabilities: ["t2i"]
+    cli:
+      binary: "codex"
+      args:
+        - "exec"
+        - "--skip-git-repo-check"
+        - "-"
+      stdin_template: |
+        Generate an image matching the prompt below and save the final image file to: {{out_file}}
+        Prompt: {{prompt}}
+      timeout_sec: 300
+
+  # 8. CLI Bridge: Any local script (e.g. ComfyUI / diffusers / MLX / custom generator)
+  local_script_image:
+    enabled: true
+    type: image
+    protocol: cli_bridge
+    priority: 60
+    best_for: "Local Python / ComfyUI / SD / MLX generation script with zero HTTP server needed"
+    capabilities: ["t2i", "i2i"]
+    image_input_mode: "path"
+    cli:
+      binary: "python"
+      args:
+        - "./my_local_generator.py"
+        - "--prompt"
+        - "{{prompt}}"
+        - "--out"
+        - "{{out_file}}"
+      optional_args:
+        size: ["--size", "{{size}}"]
+        image: ["--image", "{{image}}"]
+      timeout_sec: 300

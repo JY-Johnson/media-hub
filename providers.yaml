@@ -2,7 +2,7 @@
 #
 # Rules:
 # 1. Never store real API keys here. Use ${ENV_VAR_NAME} placeholders.
-# 2. Supported protocols: openai_images | openai_chat | async_rest | custom
+# 2. Supported protocols: openai_images | openai_chat | async_rest | cli_bridge | custom
 # 3. See references/custom-adapters.md for full field reference.
 
 defaults:

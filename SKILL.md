@@ -10,7 +10,7 @@ description: >-
 
 # Media Hub
 
-Unified multi-provider skill for image and video generation across OpenAI-compatible gateways, chat-based image models, asynchronous REST video/image endpoints, and custom Python adapters.
+Unified multi-provider skill for image and video generation across OpenAI-compatible gateways, chat-based image models, asynchronous REST video/image endpoints, local/OAuth CLI bridges (`cli_bridge`), and custom Python adapters.
 
 ## File Layout
 

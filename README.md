@@ -11,10 +11,11 @@
 
 ## 核心特性
 
-- **四类通用协议，覆盖主流国内外厂商**
+- **五类通用协议，覆盖云端 API 与本地/OAuth CLI 工具**
   - `openai_images`：OpenAI `/v1/images/generations` & `/v1/images/edits`（支持多图 `image[]`、`--mask`、`multipart` 自动下载远程图）
   - `openai_chat`：中转网关 `/v1/chat/completions` 多模态出图（支持 `modalities: ["image", "text"]`、OpenRouter Gemini `inline_data`、`msg.images` 与 Markdown 提取）
-  - `async_rest`：声明式异步视频 / 图像接口（`submit → persist task_id → poll → download`，支持通配符路径 `data.items.*.url`、鉴权下载、轮询瞬断容错）
+  - `async_rest`：声明式异步视频 / 图像接口（`submit → persist task_id → poll → download`，支持两步队列拉取、延迟写 URL 宽限轮询、通配符路径与鉴权下载）
+  - `cli_bridge`：声明式外部 CLI 桥接（零代码对接任何本地或 OAuth 登录的官方 CLI，如 `codex`、`wavespeed`、本地 ComfyUI/Python 脚本；自动校验命令可用性、无 Shell 注入、支持 JSON/正则/目录快照三种产物发现）
   - `custom`：可插拔自定义 Python 适配器（支持 `run` / `check_status` / `wait_for_task`）
 - **生产级计费防重与可恢复性**
   - `POST` 提交仅重试 `HTTP 429`，绝不对 `5xx`/超时自动重提交，避免双倍扣费
@@ -131,6 +132,7 @@ media-hub/
 │       ├── openai_images.py         # /v1/images/* 适配器
 │       ├── openai_chat.py           # /v1/chat/completions 出图适配器
 │       ├── async_rest.py            # 通用声明式异步 REST 适配器
+│       ├── cli_bridge.py            # 通用外部 CLI / OAuth 工具桥接适配器
 │       └── custom/                  # 自定义 Python 插件目录
 └── tests/
     └── test_media_hub.py            # 单元与 CLI 集成测试

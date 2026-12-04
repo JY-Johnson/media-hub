@@ -21,7 +21,7 @@ See [provider-templates.yaml](provider-templates.yaml) for copy-pasteable real-w
 
 - `enabled`: `true` (default) or `false`.
 - `type`: `image` or `video`.
-- `protocol`: `openai_images` | `openai_chat` | `async_rest` | `custom`.
+- `protocol`: `openai_images` | `openai_chat` | `async_rest` | `cli_bridge` | `custom`.
 - `priority`: integer used by `--provider auto` routing (higher wins; default `0`).
 - `capabilities`: list such as `["t2i", "i2i"]` or `["t2v", "i2v"]`.
 - `best_for`: short human/agent routing hint.
@@ -99,7 +99,23 @@ For arbitrary asynchronous video or image APIs:
   - `output_urls_path` and/or `output_b64_path`: supports dot notation, list index (`items.0.url`), or `*` wildcard (`data.images.*.url`).
   - `download_auth`: `true` to send provider auth headers when downloading outputs; `download_headers` for custom headers.
 
-### 4. `custom`
+### 4. `cli_bridge`
+Declarative bridge for **any** local, OAuth-authenticated, or vendor CLI tool (such as `codex`, `wavespeed`, local ComfyUI/diffusers/MLX scripts) without writing Python code:
+- Executes `[binary, *argv]` directly with `shell=False` (safe against shell injection across Windows/macOS/Linux).
+- `doctor` and `list --ready` automatically verify `cli.binary` is installed on `PATH` (or exists as a file path); no `API_KEY` env var is required if the CLI uses its own login/OAuth session.
+- Configuration fields under `cli`:
+  - `binary`: executable name (e.g. `wavespeed`, `codex`, `python`) or file path.
+  - `args`: list of argument templates (`{{prompt}}`, `{{model}}`, `{{out_file}}`, `{{out_dir}}`, `{{size}}`, `{{aspect_ratio}}`, `{{image}}`, `{{first_frame}}`, `{{last_frame}}`, plus `-P/--param` keys).
+  - `optional_args`: mapping of `<var_name>: [flag_templates...]` appended only when `<var_name>` is non-empty; list values (e.g. repeatable `--image`) repeat the flags per item.
+  - `stdin_template`: optional text piped to stdin (great for long prompts or CLIs accepting `-`).
+  - `cwd`, `env`, `timeout_sec`: optional subprocess overrides.
+  - Output discovery (checked in order):
+    1. `output_json_path`: dot/wildcard path inside JSON stdout (e.g. `saved` or `outputs`).
+    2. `output_regex`: regex capturing a file path or URL from stdout.
+    3. Filesystem snapshot fallback: detects `{{out_file}}` or newly created/updated media files in `{{out_dir}}`.
+  - `download_urls`: `true` (default) downloads any returned `http(s)://` URLs into `output_dir`.
+
+### 5. `custom`
 Create `scripts/adapters/custom/<adapter_name>.py` and expose:
 ```python
 def run(provider_cfg: dict, params: dict, context: dict) -> dict:

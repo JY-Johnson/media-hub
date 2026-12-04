@@ -9,6 +9,7 @@ import json
 import mimetypes
 import os
 import re
+import shutil
 import socket
 import time
 import urllib.error
@@ -165,7 +166,7 @@ def load_providers_config(skill_dir: Path, cwd: Path) -> dict[str, Any]:
 
 
 def check_provider_readiness(provider_cfg: dict[str, Any], env: dict[str, str]) -> tuple[bool, list[str]]:
-    """Return (is_ready, missing_env_vars) without revealing secret values."""
+    """Return (is_ready, missing_requirements) without revealing secret values."""
     if not provider_cfg.get("enabled", True):
         return False, []
     required = find_env_placeholders(provider_cfg)
@@ -173,6 +174,18 @@ def check_provider_readiness(provider_cfg: dict[str, Any], env: dict[str, str]) 
     if key_env and key_env not in required:
         required.append(key_env)
     missing = [name for name in sorted(set(required)) if not env.get(name, "").strip()]
+
+    if provider_cfg.get("protocol") == "cli_bridge":
+        cli_cfg = provider_cfg.get("cli") or {}
+        raw_bin = str(resolve_env_placeholders(cli_cfg.get("binary", ""), env)).strip()
+        if not raw_bin:
+            missing.append("cli:<binary>")
+        else:
+            bin_path = Path(raw_bin).expanduser()
+            found = bin_path.is_file() or (shutil.which(raw_bin) is not None)
+            if not found:
+                missing.append(f"cli:{raw_bin}")
+
     return len(missing) == 0, missing
 
 
