@@ -101,6 +101,8 @@ python scripts/media_cli.py status --provider vendor_async_video --task-id <task
 python scripts/media_cli.py wait --provider vendor_async_video --task-id <task_id> --json
 ```
 
+不同服务商可能返回相同的任务 ID。`history --task-id <task_id>` 会分别列出这些任务。遇到重号时，`status` 和 `wait` 需要显式传入 `--provider`，只恢复该服务商提交时使用的模型。已有的 JSONL 历史文件无需迁移。
+
 ---
 
 ## 作为 Agent Skill 挂载

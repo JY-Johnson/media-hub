@@ -60,6 +60,44 @@ def _make_http_error(url: str, code: int, body: bytes = b'{"error":"boom"}') -> 
 
 
 class TestMediaHubCore(unittest.TestCase):
+    def test_resume_is_scoped_to_provider_even_when_task_ids_collide(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            history = Path(tmp) / "history.jsonl"
+            events = [
+                {"provider": "a", "task_id": "42", "model": "a1", "prompt": "first"},
+                {"provider": "b", "task_id": "42", "model": "b1", "prompt": "second"},
+                {"provider": "a", "task_id": "42", "status": "completed", "outputs": ["a.png"]},
+                {"provider": "b", "task_id": "43", "model": "b2"},
+            ]
+            history.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+            tasks = read_history(history, task_id="42")
+            self.assertEqual(tasks, [{**events[0], **events[2]}, events[1]])
+            self.assertEqual(read_history(history, provider="b", task_id="42", limit=1), [events[1]])
+            self.assertEqual(read_history(history, limit=1), [events[3]])
+
+            cfg = {"defaults": {"history_file": str(history)}, "providers": {
+                p: {"protocol": "async_rest", "base_url": "https://example.com",
+                    "poll": {"path": "/{{model}}/tasks/{{task_id}}", "status_path": "state"}}
+                for p in ("a", "b")
+            }}
+            with patch.object(media_cli, "_load_runtime", return_value=(cfg, {})), \
+                    patch.object(async_rest, "http_json", return_value={"state": "queued"}) as http:
+                for command in ("status", "wait"):
+                    err = io.StringIO()
+                    with contextlib.redirect_stderr(err):
+                        code = media_cli.main([command, "--task-id", "42", "--json"])
+                    self.assertEqual(code, 1)
+                    self.assertIn("--provider", json.loads(err.getvalue())["message"])
+                http.assert_not_called()
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(media_cli.main(["status", "--task-id", "42", "--provider", "b"]), 0)
+                    self.assertEqual(http.call_args.args[1], "https://example.com/b1/tasks/42")
+                    self.assertEqual(media_cli.main(["wait", "--task-id", "42", "--provider", "a",
+                                                     "--wait-timeout", "0"]), 2)
+                    self.assertEqual(http.call_args.args[1], "https://example.com/a1/tasks/42")
+                    self.assertEqual(media_cli.main(["status", "--task-id", "43"]), 0)
+                    self.assertEqual(http.call_args.args[1], "https://example.com/b2/tasks/43")
+
     def test_extract_path_wildcard_and_render_template(self) -> None:
         payload = {
             "data": {

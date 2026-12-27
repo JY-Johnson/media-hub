@@ -762,12 +762,11 @@ def read_history(
     provider: str | None = None,
     task_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Read and consolidate JSONL task history by task_id, newest first."""
+    """Consolidate JSONL events by provider and task ID, most recently updated first."""
     path = Path(history_path).expanduser()
     if not path.is_file():
         return []
-    merged_by_id: dict[str, dict[str, Any]] = {}
-    order: list[str] = []
+    tasks: dict[tuple[str, str], dict[str, Any]] = {}
     for raw_line in path.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()
         if not line:
@@ -779,19 +778,14 @@ def read_history(
         if not isinstance(rec, dict):
             continue
         tid = str(rec.get("task_id") or "")
-        if not tid:
+        owner = str(rec.get("provider") or "")
+        if not tid or (task_id and tid != str(task_id)) or (provider and owner != provider):
             continue
-        if tid in merged_by_id:
-            merged_by_id[tid].update({k: v for k, v in rec.items() if v is not None})
-            order.remove(tid)
-            order.append(tid)
-        else:
-            merged_by_id[tid] = dict(rec)
-            order.append(tid)
+        # Reinsert to order by the last event, including updates to older tasks.
+        key = (owner, tid)
+        previous = tasks.pop(key, None)
+        if previous is not None:
+            previous.update({k: v for k, v in rec.items() if v is not None})
+        tasks[key] = previous if previous is not None else rec
 
-    records = [merged_by_id[tid] for tid in reversed(order)]
-    if provider:
-        records = [r for r in records if r.get("provider") == provider]
-    if task_id:
-        records = [r for r in records if str(r.get("task_id")) == str(task_id)]
-    return records[: max(1, limit)]
+    return list(reversed(tasks.values()))[: max(1, limit)]
