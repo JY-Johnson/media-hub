@@ -488,7 +488,11 @@ def _resolve_provider_for_task(cfg: dict[str, Any], provider_arg: str | None, ta
         return provider_arg
     defaults = cfg.get("defaults") or {}
     history_file = defaults.get("history_file", "~/.media-hub/history.jsonl")
-    matches = read_history(history_file, limit=1, task_id=task_id)
+    matches = read_history(history_file, limit=2, task_id=task_id)
+    if len(matches) > 1:
+        raise ApiError(
+            f"Task '{task_id}' is ambiguous in history. Pass --provider explicitly."
+        )
     if matches and matches[0].get("provider"):
         return str(matches[0]["provider"])
     raise ApiError(

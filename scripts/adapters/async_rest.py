@@ -49,10 +49,10 @@ def _normalize_string_list(value: Any) -> list[str]:
     return []
 
 
-def _lookup_submitted_model(history_file: str | None, task_id: str) -> str | None:
-    if not history_file:
+def _lookup_submitted_model(history_file: str | None, provider_id: str | None, task_id: str) -> str | None:
+    if not history_file or not provider_id:
         return None
-    matches = read_history(history_file, limit=1, task_id=task_id)
+    matches = read_history(history_file, limit=1, provider=provider_id, task_id=task_id)
     if matches and matches[0].get("model"):
         return str(matches[0]["model"])
     return None
@@ -70,7 +70,9 @@ def check_status(
     poll_cfg = resolved.get("poll") or {}
     timeout = int(context.get("timeout_sec", 120))
 
-    model = model_override or _lookup_submitted_model(context.get("history_file"), task_id) or resolved.get("model")
+    model = model_override or _lookup_submitted_model(
+        context.get("history_file"), context.get("provider_id"), task_id
+    ) or resolved.get("model")
     vars_map = {"task_id": task_id, "model": model}
     headers = build_auth_headers(resolved, env, extra_headers=poll_cfg.get("extra_headers"), template_vars=vars_map)
     path = render_template(poll_cfg.get("path", ""), vars_map)
